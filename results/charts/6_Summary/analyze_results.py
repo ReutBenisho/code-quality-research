@@ -348,8 +348,8 @@ def generate_all_visualizations(df, output_dir='./output_charts'):
     gpt_copilot = ai_df[ai_df['model'].isin(['ChatGPT', 'GithubCopilot'])]
     pivot_pair = gpt_copilot.pivot_table(index='snippet_id', columns='model', values='overall_quality', aggfunc='mean').dropna()
 
-    ax = sns.regplot(data=pivot_pair, x='ChatGPT', y='GithubCopilot',
-                     scatter_kws={'alpha': 0.6, 'color': '#2b5c8f'}, line_kws={'color': '#e74c3c', 'linewidth': 2})
+    ax = sns.regplot(data=pivot_pair, x='ChatGPT', y='GithubCopilot', ci=None,
+                 scatter_kws={'alpha': 0.6, 'color': '#2b5c8f'}, line_kws={'color': '#e74c3c', 'linewidth': 2})
     ax.set_title("ChatGPT vs. GitHub Copilot Quality Score Alignment", fontsize=13, fontweight='bold', pad=15)
     ax.set_xlabel("ChatGPT Overall Quality Score", fontweight='bold')
     ax.set_ylabel("GitHub Copilot Overall Quality Score", fontweight='bold')
