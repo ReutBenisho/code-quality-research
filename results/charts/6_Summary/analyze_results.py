@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import re
 from scipy import stats
+from collections import Counter
 
 # Environment & Style Setup
 sns.set_theme(style='whitegrid', palette='colorblind', font='DejaVu Sans')
@@ -1961,6 +1962,90 @@ def export_error_analysis_macros(raw_json_path="Results.json", tex_out_path="./m
     return out
 
 
+LANGS = ("java", "cpp", "py")
+SOURCE_GROUPS = {
+    "Sard": {"SARD"},
+    "University": {"Exercises_2021", "Exercises_2022"},
+    "Literature": {"Cui_2024", "Vijayvergiya_2024", "Buse_2010"},
+}
+LANG_TAG = {"java": "Java", "cpp": "Cpp", "py": "Python"}
+
+
+def export_dataset_macros(raw_json_path="Results.json", tex_out_path="./metrics_macros.tex"):
+    """
+    Dataset composition macros (R1.7, R1.8): sources of the 100 scenarios, language of the
+    original snippet, number of distinct SARD test cases, and how many scenarios keep the same
+    expert labels in all three languages. A scenario is the triple {i_java, i_cpp, i_py};
+    the snippet whose origin does not start with 'trans' is the original.
+    """
+    with open(raw_json_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    ids = sorted({int(k.split("_")[0]) for k in raw})
+    origin_of, orig_lang, sard_refs = {}, Counter(), Counter()
+    sec_diff = func_diff = consistent = 0
+
+    for i in ids:
+        keys = [f"{i}_{l}" for l in LANGS]
+        missing = [k for k in keys if k not in raw]
+        if missing:
+            raise ValueError(f"Scenario {i}: missing snippets {missing}")
+        originals = [k for k in keys if not str(raw[k]["metadata"].get("origin", "")).startswith("trans")]
+        if len(originals) != 1:
+            raise ValueError(f"Scenario {i}: expected exactly one original snippet, found {originals}")
+        o = originals[0]
+        meta_o = raw[o]["metadata"]
+        origin_of[i] = meta_o["origin"]
+        orig_lang[o.split("_")[1]] += 1
+        if meta_o["origin"] == "SARD":
+            sard_refs[meta_o.get("external_reference_url", "")] += 1
+        for k in keys:  # translated files must point back to the original
+            m = raw[k]["metadata"]
+            if k != o:
+                ref = re.search(r"file (\S+) from", str(m.get("external_reference_url", "")))
+                if not ref or ref.group(1) != o:
+                    raise ValueError(f"{k} does not reference original {o}")
+        sec = {raw[k]["metadata"]["security_classification"] for k in keys}
+        fun = {raw[k]["metadata"]["functional_classification"] for k in keys}
+        sec_diff += len(sec) > 1
+        func_diff += len(fun) > 1
+        consistent += (len(sec) == 1 and len(fun) == 1)
+
+    n = len(ids)
+    out = {"ScenarioCount": str(n)}
+    known = set().union(*SOURCE_GROUPS.values())
+    unknown = set(origin_of.values()) - known
+    if unknown:
+        print(f"WARNING: unmapped origins {unknown}")
+    for tag, members in SOURCE_GROUPS.items():
+        c = sum(1 for v in origin_of.values() if v in members)
+        out[f"Scenario{tag}Count"] = str(c)
+        out[f"Scenario{tag}Pct"] = f"{c / n * 100:.0f}\\%"
+    for src, tag in (("Cui_2024", "Cui"), ("Vijayvergiya_2024", "Vijayvergiya"), ("Buse_2010", "Buse")):
+        out[f"Literature{tag}Count"] = str(sum(1 for v in origin_of.values() if v == src))
+    out["SardTestCaseCount"] = str(len(sard_refs))
+    out["SardPairedTestCaseCount"] = str(sum(1 for c in sard_refs.values() if c > 1))
+    for l, tag in LANG_TAG.items():
+        out[f"Origin{tag}Count"] = str(orig_lang.get(l, 0))
+    out["ScenarioConsistentCount"] = str(consistent)
+    out["ScenarioSecDiffCount"] = str(sec_diff)
+    out["ScenarioFuncDiffCount"] = str(func_diff)
+
+    marker = "% === Dataset Composition Macros (export_dataset_macros) ==="
+    lines = ["", marker] + [f"\\providecommand{{\\{k}}}{{}}\\renewcommand{{\\{k}}}{{{v}}}" for k, v in out.items()]
+    existing = ""
+    if os.path.exists(tex_out_path):
+        with open(tex_out_path, "r", encoding="utf-8") as f:
+            existing = f.read()
+        if marker in existing:
+            existing = existing.split(marker)[0].rstrip() + "\n"
+    with open(tex_out_path, "w", encoding="utf-8") as f:
+        f.write(existing + "\n".join(lines).strip() + "\n")
+    print(f" - {tex_out_path} ({len(out)} dataset macros)")
+    return out
+
+
+
 if __name__ == '__main__':
     filename = '..\\..\\Results.json'
 
@@ -2000,7 +2085,8 @@ if __name__ == '__main__':
     print("\nMAE by Language, Model & Criterion:\n", mae_details.to_string(index=False))
     
     export_error_analysis_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
-
+    export_dataset_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
+    
     # Save comprehensive summary statistics table
     summary = df.groupby('model')[['overall_err', 'maint_err', 'sec_correct', 'is_overall_correct', 'reasoning_len']].mean()
     summary['sec_correct'] = summary['sec_correct'] * 100
