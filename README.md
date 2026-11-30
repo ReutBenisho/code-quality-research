@@ -11,7 +11,7 @@
 
 ## Study at a glance
 
-The study compares four commercial large language model assistants—OpenAI ChatGPT, Anthropic Claude, Google Gemini, and Microsoft GitHub Copilot—with SonarQube Cloud and human assessments. The corpus comprises 300 code snippets across Java, C++, and Python. LLM assessments were obtained in zero-shot, web-based, stateless runs (August 2026, as recorded for the study). Human evaluations provide the reference annotations; SonarQube Cloud serves as a conventional static-analysis baseline.
+The study compares four commercial large language model assistants—OpenAI ChatGPT, Anthropic Claude, Google Gemini, and Microsoft GitHub Copilot—with SonarQube Cloud and human assessments. The corpus comprises 300 code snippets across Java, C++, and Python. LLM assessments were obtained in zero-shot, web-based, stateless runs (July-August 2026, as recorded for the study). Human evaluations provide the reference annotations; SonarQube Cloud serves as a conventional static-analysis baseline.
 
 The repository is intended to make the study materials and analysis traceable and reusable. The precomputed outputs are included so that statistical summaries and figures can be inspected without repeating external model or SonarQube runs.
 
