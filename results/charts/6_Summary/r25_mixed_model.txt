@@ -1,0 +1,30 @@
+                       Mixed Linear Model Regression Results
+===================================================================================
+Model:                     MixedLM          Dependent Variable:          err       
+No. Observations:          1200             Method:                      ML        
+No. Groups:                100              Scale:                       72.7738   
+Min. group size:           12               Log-Likelihood:              -4348.1930
+Max. group size:           12               Converged:                   Yes       
+Mean group size:           12.0                                                    
+-----------------------------------------------------------------------------------
+                                         Coef.  Std.Err.   z    P>|z| [0.025 0.975]
+-----------------------------------------------------------------------------------
+Intercept                                 8.500    0.964  8.821 0.000  6.611 10.389
+C(tool)[T.Claude]                         4.633    1.206  3.841 0.000  2.269  6.998
+C(tool)[T.Gemini]                        -0.020    1.206 -0.017 0.987 -2.385  2.345
+C(tool)[T.GithubCopilot]                  5.407    1.206  4.482 0.000  3.042  7.771
+C(lang)[T.java]                          -0.370    1.206 -0.307 0.759 -2.735  1.995
+C(lang)[T.py]                             1.137    1.206  0.942 0.346 -1.228  3.501
+C(tool)[T.Claude]:C(lang)[T.java]         0.623    1.706  0.365 0.715 -2.721  3.967
+C(tool)[T.Gemini]:C(lang)[T.java]         1.893    1.706  1.110 0.267 -1.451  5.237
+C(tool)[T.GithubCopilot]:C(lang)[T.java]  1.050    1.706  0.615 0.538 -2.294  4.394
+C(tool)[T.Claude]:C(lang)[T.py]           1.177    1.706  0.690 0.490 -2.167  4.521
+C(tool)[T.Gemini]:C(lang)[T.py]           0.753    1.706  0.442 0.659 -2.591  4.097
+C(tool)[T.GithubCopilot]:C(lang)[T.py]    2.500    1.706  1.465 0.143 -0.844  5.844
+Group Var                                20.077    0.453                           
+===================================================================================
+
+
+LR test language (additive vs tool only): chi2=15.004, df=2, p=0.0005519
+LR test tool x language interaction: chi2=3.984, df=6, p=0.6789
+Scenario variance share (ICC): 0.216

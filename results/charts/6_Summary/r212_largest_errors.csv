@@ -1,0 +1,16 @@
+System,Snippet,GT_overall,System_overall,Abs_error
+ChatGPT,27_py,67.3,26.7,40.7
+ChatGPT,81_java,81.0,45.0,36.0
+ChatGPT,27_cpp,62.7,30.0,32.7
+Claude,36_cpp,80.7,35.0,45.7
+Claude,65_py,95.7,51.7,44.0
+Claude,81_java,81.0,38.3,42.7
+Gemini,65_py,95.7,53.3,42.3
+Gemini,57_py,90.0,48.3,41.7
+Gemini,60_py,91.0,50.0,41.0
+GithubCopilot,59_py,84.7,20.0,64.7
+GithubCopilot,53_py,87.7,25.0,62.7
+GithubCopilot,55_py,87.7,30.0,57.7
+Sonarqube,30_java,47.0,100.0,53.0
+Sonarqube,30_cpp,47.0,100.0,53.0
+Sonarqube,30_py,47.0,100.0,53.0

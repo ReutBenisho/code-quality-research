@@ -1,0 +1,37 @@
+System,GT,Pred,Count
+ChatGPT,correct,correct,88
+ChatGPT,correct,partially correct,20
+ChatGPT,correct,buggy,4
+ChatGPT,partially correct,correct,26
+ChatGPT,partially correct,partially correct,43
+ChatGPT,partially correct,buggy,19
+ChatGPT,buggy,correct,12
+ChatGPT,buggy,partially correct,28
+ChatGPT,buggy,buggy,60
+Claude,correct,correct,83
+Claude,correct,partially correct,18
+Claude,correct,buggy,11
+Claude,partially correct,correct,36
+Claude,partially correct,partially correct,25
+Claude,partially correct,buggy,27
+Claude,buggy,correct,9
+Claude,buggy,partially correct,18
+Claude,buggy,buggy,73
+Gemini,correct,correct,78
+Gemini,correct,partially correct,16
+Gemini,correct,buggy,18
+Gemini,partially correct,correct,15
+Gemini,partially correct,partially correct,31
+Gemini,partially correct,buggy,42
+Gemini,buggy,correct,5
+Gemini,buggy,partially correct,9
+Gemini,buggy,buggy,86
+GithubCopilot,correct,correct,77
+GithubCopilot,correct,partially correct,19
+GithubCopilot,correct,buggy,16
+GithubCopilot,partially correct,correct,19
+GithubCopilot,partially correct,partially correct,41
+GithubCopilot,partially correct,buggy,28
+GithubCopilot,buggy,correct,7
+GithubCopilot,buggy,partially correct,19
+GithubCopilot,buggy,buggy,74

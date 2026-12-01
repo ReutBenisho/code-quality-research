@@ -2239,6 +2239,347 @@ def export_clustered_bootstrap_macros(raw_json_path="Results.json", tex_out_path
     print(f" - Updated {tex_out_path} with clustered bootstrap macros ({len(out)})")
     return out
 
+
+LIST2_MARKER = "% === Additional List-2 Analyses Macros (export_list2_extra_macros) ==="
+
+# Same grouping as export_cwe_category_recall_and_macros (CWE_CATEGORY_MAPPING in analyze_results.py)
+_CWE_GROUPS = {
+    "MemoryAndPointerSafety": {"CWE-119", "CWE-120", "CWE-121", "CWE-125", "CWE-129", "CWE-401", "CWE-415",
+                               "CWE-416", "CWE-476", "CWE-787", "CWE-789", "CWE-824"},
+    "InputValidationAndInjection": {"CWE-20", "CWE-22", "CWE-73", "CWE-89", "CWE-94", "CWE-183", "CWE-470"},
+    "EncapsulationLogicAndResources": {"CWE-190", "CWE-200", "CWE-367", "CWE-369", "CWE-374", "CWE-375",
+                                       "CWE-400", "CWE-404", "CWE-495", "CWE-595", "CWE-597", "CWE-617",
+                                       "CWE-672", "CWE-703", "CWE-704", "CWE-798", "CWE-835"},
+}
+
+
+def _holm(pvals):
+    """Holm-adjusted p-values, same order as the input."""
+    p = np.asarray(pvals, dtype=float)
+    order = np.argsort(p)
+    adj = np.empty_like(p)
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, (len(p) - rank) * p[i])
+        adj[i] = min(1.0, running)
+    return adj
+
+
+def _pfmt(p):
+    return "< 0.001" if p < 0.001 else f"= {p:.3f}"
+
+
+def _weighted_kappa(a, b, labels, weights="linear"):
+    """Cohen's kappa with linear (or quadratic) weights for ordered labels."""
+    k = len(labels)
+    pos = {l: i for i, l in enumerate(labels)}
+    obs = np.zeros((k, k))
+    for x, y in zip(a, b):
+        obs[pos[x], pos[y]] += 1
+    obs /= obs.sum()
+    exp = np.outer(obs.sum(axis=1), obs.sum(axis=0))
+    i, j = np.indices((k, k))
+    w = np.abs(i - j) / (k - 1) if weights == "linear" else ((i - j) / (k - 1)) ** 2
+    return 1.0 - (w * obs).sum() / (w * exp).sum()
+
+
+def _ccc(x, y):
+    """Lin's concordance correlation coefficient."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    sxy = np.mean((x - x.mean()) * (y - y.mean()))
+    return 2 * sxy / (x.var() + y.var() + (x.mean() - y.mean()) ** 2)
+
+
+def export_list2_extra_macros(raw_json_path="Results.json", tex_out_path="./metrics_macros.tex",
+                              fig_dir=".", csv_dir="."):
+    """
+    Advisor list 2 – remaining sub-items, computed from Results.json:
+      R2.3  histograms of the ground-truth scores (figure) + share of high scores
+      R2.4  linear calibration (out-of-sample, leave-one-scenario-out), Lin's CCC, Bland-Altman (figure)
+      R2.5  McNemar tests (security and binary functional correctness) with Holm correction,
+            Holm-adjusted Wilcoxon p-values, and a linear mixed model
+            |error| ~ tool * language + (1 | scenario) for the four LLMs
+      R2.7  3x3 functional confusion matrices and linearly weighted Cohen's kappa
+      R2.8  security false positives grouped by the CWE category the model reported
+      R2.11 Mann-Whitney U test of reasoning length (correct vs. incorrect evaluations), Holm
+      R2.12 snippets with the largest overall error per system (CSV for the appendix table)
+    Appends its own block to tex_out_path and replaces it on re-run.
+    Requires: scipy, statsmodels, matplotlib.
+    """
+    import statsmodels.formula.api as smf
+
+    with open(raw_json_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    models = ["ChatGPT", "Claude", "Gemini", "GithubCopilot", "Sonarqube"]
+    llms = models[:4]
+    experts = ["Human1", "Human2", "Human3"]
+    display = {"ChatGPT": "ChatGPT", "Claude": "Claude", "Gemini": "Gemini",
+               "GithubCopilot": "GitHub Copilot", "Sonarqube": "SonarQube Cloud"}
+    dims = ["readability_score", "understandability_score", "maintainability_score"]
+    func_order = ["correct", "partially correct", "buggy"]
+    lang_norm = {"java": "java", "cpp": "cpp", "py": "py", "python": "py"}
+    tag = lambda m: m[0].lower() + m[1:]
+    cwes = lambda x: set(c.upper() for c in re.findall(r"CWE-\d+", str(x), flags=re.IGNORECASE))
+    num = lambda v: pd.to_numeric(v, errors="coerce")
+
+    rows = []
+    for sid, item in raw.items():
+        meta = item["metadata"]
+        r = {"sid": sid, "sc": int(sid.split("_")[0]), "lang": lang_norm[sid.split("_")[1].lower()],
+             "gt_func": str(meta.get("functional_classification", "")).strip().lower(),
+             "gt_vuln": str(meta.get("security_classification", "")).strip().lower() == "vulnerable"}
+        for d in dims:
+            r[f"gt_{d}"] = num(meta.get(d))
+        r["gt_ov"] = float(np.mean([r[f"gt_{d}"] for d in dims]))
+        for h in experts:
+            r[f"{h}_ov"] = float(np.mean([num(item[h].get(d)) for d in dims]))
+        for m in models:
+            md = item.get(m, {})
+            r[f"{m}_ov"] = float(np.mean([num(md.get(d)) for d in dims]))
+            fc = str(md.get("functional_classification", "")).strip().lower()
+            sc = str(md.get("security_classification", "")).strip().lower()
+            if m == "Sonarqube":
+                try:
+                    pv = float(sc) < 100.0
+                except ValueError:
+                    pv = sc == "vulnerable"
+                pdef = fc != "clean"
+            else:
+                pv = sc == "vulnerable"
+                pdef = fc in ("partially correct", "buggy")
+            r[f"{m}_func"] = fc
+            r[f"{m}_vuln"] = pv
+            r[f"{m}_def"] = pdef
+            r[f"{m}_cwe"] = cwes(md.get("cwe_id", ""))
+            r[f"{m}_len"] = len(str(md.get("reasoning", "")))
+        rows.append(r)
+    d = pd.DataFrame(rows)
+    d["gt_def"] = d["gt_func"].isin(["partially correct", "buggy"])
+    for m in models:
+        d[f"{m}_err"] = (d[f"{m}_ov"] - d["gt_ov"]).abs()
+        d[f"{m}_sec_ok"] = d[f"{m}_vuln"] == d["gt_vuln"]
+        d[f"{m}_def_ok"] = d[f"{m}_def"] == d["gt_def"]
+
+    out = {}
+
+    # ---- R2.3: histograms of the ground-truth scores ----
+    labels = {"readability_score": "Readability", "understandability_score": "Understandability",
+              "maintainability_score": "Maintainability"}
+    fig, axes = plt.subplots(1, 3, figsize=(12, 3.4), sharey=True)
+    for ax, dname in zip(axes, dims):
+        ax.hist(d[f"gt_{dname}"], bins=range(0, 105, 5), color="#4E79A7", edgecolor="white")
+        ax.set_title(labels[dname])
+        ax.set_xlabel("Expert score (mean of three experts)")
+        ax.set_xlim(0, 100)
+    axes[0].set_ylabel("Number of snippets")
+    plt.tight_layout()
+    plt.savefig(os.path.join(fig_dir, "10_gt_score_histograms.png"), dpi=200, bbox_inches="tight")
+    plt.close()
+    for dname, short in zip(dims, ["Read", "Und", "Maint"]):
+        out[f"gtAtLeastEighty{short}Pct"] = f"{(d[f'gt_{dname}'] >= 80).mean() * 100:.1f}\\%"
+
+    # ---- R2.4: linear calibration (leave-one-scenario-out), CCC, Bland-Altman ----
+    r24 = []
+    fig, axes = plt.subplots(2, 3, figsize=(13, 7.5), sharey=True)
+    axes = axes.ravel()
+    axes[-1].axis("off")
+    for ax, m in zip(axes, models):
+        pred = np.empty(len(d))
+        for s in d["sc"].unique():
+            test = d["sc"] == s
+            b, a = np.polyfit(d.loc[~test, f"{m}_ov"], d.loc[~test, "gt_ov"], 1)
+            pred[test.to_numpy()] = a + b * d.loc[test, f"{m}_ov"]
+        lin_mae = float(np.abs(pred - d["gt_ov"]).mean())
+        ccc = _ccc(d[f"{m}_ov"], d["gt_ov"])
+        diff = d[f"{m}_ov"] - d["gt_ov"]
+        mean_pair = (d[f"{m}_ov"] + d["gt_ov"]) / 2
+        bias, sd = diff.mean(), diff.std(ddof=1)
+        lo, hi = bias - 1.96 * sd, bias + 1.96 * sd
+        slope = stats.linregress(mean_pair, diff).slope
+        out[f"{tag(m)}LinCalMae"] = f"{lin_mae:.2f}"
+        out[f"{tag(m)}Ccc"] = f"{ccc:.3f}"
+        out[f"{tag(m)}BaLoaLow"] = f"{lo:+.1f}"
+        out[f"{tag(m)}BaLoaHigh"] = f"{hi:+.1f}"
+        out[f"{tag(m)}BaSlope"] = f"{slope:+.2f}"
+        r24.append({"System": m, "LinCal_MAE": round(lin_mae, 2), "CCC": round(ccc, 3), "Bias": round(bias, 2),
+                    "LoA_low": round(lo, 1), "LoA_high": round(hi, 1), "BA_slope": round(slope, 2)})
+        ax.scatter(mean_pair, diff, s=8, alpha=0.5, color="#4E79A7")
+        ax.axhline(bias, color="#E15759", lw=1.2)
+        ax.axhline(lo, color="#E15759", lw=0.8, ls="--")
+        ax.axhline(hi, color="#E15759", lw=0.8, ls="--")
+        ax.axhline(0, color="grey", lw=0.6)
+        ax.set_title(display[m])
+        ax.set_xlabel("Mean of system and expert score")
+    axes[0].set_ylabel("System minus expert score")
+    axes[3].set_ylabel("System minus expert score")
+    plt.tight_layout()
+    plt.savefig(os.path.join(fig_dir, "11_bland_altman.png"), dpi=200, bbox_inches="tight")
+    plt.close()
+    pd.DataFrame(r24).to_csv(os.path.join(csv_dir, "r24_calibration_ccc_bland_altman.csv"), index=False)
+    llm_lin = [float(out[f"{tag(m)}LinCalMae"]) for m in llms]
+    out["llmLinCalMaeMin"], out["llmLinCalMaeMax"] = f"{min(llm_lin):.2f}", f"{max(llm_lin):.2f}"
+    gt_naive = float((d["gt_ov"] - d["gt_ov"].mean()).abs().mean())
+    out["linCalBelowNaiveModels"] = " and ".join(display[m] for m in models
+                                                 if float(out[f"{tag(m)}LinCalMae"]) < gt_naive) or "none"
+
+    # ---- R2.5: McNemar (exact) with Holm; Holm on the Wilcoxon tests; mixed model ----
+    tests = []
+    for task, col in [("Sec", "sec_ok"), ("Func", "def_ok")]:
+        for i in range(len(models)):
+            for j in range(i + 1, len(models)):
+                a, b = d[f"{models[i]}_{col}"], d[f"{models[j]}_{col}"]
+                n01, n10 = int((a & ~b).sum()), int((~a & b).sum())
+                p = stats.binomtest(n01, n01 + n10, 0.5).pvalue if (n01 + n10) > 0 else 1.0
+                tests.append({"Task": task, "A": models[i], "B": models[j], "only_A_correct": n01,
+                              "only_B_correct": n10, "p": p})
+    mc = pd.DataFrame(tests)
+    mc["p_holm"] = _holm(mc["p"])
+    mc.to_csv(os.path.join(csv_dir, "r25_mcnemar_holm.csv"), index=False)
+    cap = lambda m: m[0].upper() + m[1:]
+    for _, r in mc.iterrows():
+        k = f"mc{r['Task']}{cap(r['A'])}{cap(r['B'])}"
+        out[f"{k}OnlyA"], out[f"{k}OnlyB"] = str(r["only_A_correct"]), str(r["only_B_correct"])
+        out[f"{k}P"] = "$<$0.001" if r["p_holm"] < 0.001 else f"{r['p_holm']:.3f}"
+    out["mcnemarTestCount"] = str(len(mc))
+    for task in ["Sec", "Func"]:
+        sub = mc[mc["Task"] == task]
+        sig = sub[sub["p_holm"] < 0.05]
+        out[f"mcnemar{task}SigCount"] = str(len(sig))
+        out[f"mcnemar{task}PairCount"] = str(len(sub))
+    # pairs of LLMs that differ significantly after Holm
+    for task in ["Sec", "Func"]:
+        sub = mc[(mc["Task"] == task) & mc["A"].isin(llms) & mc["B"].isin(llms)]
+        out[f"mcnemar{task}LlmSigCount"] = str(int((sub["p_holm"] < 0.05).sum()))
+    w_p = []
+    for o in ["Claude", "GithubCopilot", "Sonarqube", "Gemini"]:
+        w_p.append(stats.wilcoxon(d["ChatGPT_err"], d[f"{o}_err"]).pvalue)
+    for o, p in zip(["Claude", "GithubCopilot", "Sonarqube", "Gemini"], _holm(w_p)):
+        out[f"cgVs{o[0].upper() + o[1:]}WilcoxonPHolm"] = _pfmt(p)
+
+    # pooled over the four LLMs: Python minus C++/Java, clustered bootstrap over scenarios
+    d["llm_err"] = d[[f"{m}_err" for m in llms]].mean(axis=1)
+    p = d.pivot(index="sc", columns="lang", values="llm_err")
+    rng = np.random.default_rng(2026)
+    draws = [rng.integers(0, len(p), len(p)) for _ in range(5000)]
+    for other, L in [("cpp", "Cpp"), ("java", "Java")]:
+        diff = (p["py"] - p[other]).to_numpy()
+        lo, hi = np.percentile([diff[ix].mean() for ix in draws], [2.5, 97.5])
+        out[f"llmPooledPyMinus{L}"] = f"{diff.mean():+.2f}"
+        out[f"llmPooledPyMinus{L}ClusterLow"], out[f"llmPooledPyMinus{L}ClusterHigh"] = f"{lo:+.2f}", f"{hi:+.2f}"
+
+    long = pd.concat([pd.DataFrame({"err": d[f"{m}_err"], "tool": m, "lang": d["lang"], "sc": d["sc"]})
+                      for m in llms], ignore_index=True)
+    full = smf.mixedlm("err ~ C(tool) * C(lang)", long, groups=long["sc"]).fit(reml=False)
+    add = smf.mixedlm("err ~ C(tool) + C(lang)", long, groups=long["sc"]).fit(reml=False)
+    notool = smf.mixedlm("err ~ C(tool)", long, groups=long["sc"]).fit(reml=False)
+    lr_int = 2 * (full.llf - add.llf)
+    df_int = len(full.fe_params) - len(add.fe_params)
+    p_int = stats.chi2.sf(lr_int, df_int)
+    lr_lang = 2 * (add.llf - notool.llf)
+    df_lang = len(add.fe_params) - len(notool.fe_params)
+    p_lang = stats.chi2.sf(lr_lang, df_lang)
+    var_sc = float(full.cov_re.iloc[0, 0])
+    icc_sc = var_sc / (var_sc + float(full.scale))
+    out["mixedLangChi"] = f"{lr_lang:.2f}"
+    out["mixedLangDf"] = str(df_lang)
+    out["mixedLangP"] = _pfmt(p_lang)
+    out["mixedInterChi"] = f"{lr_int:.2f}"
+    out["mixedInterDf"] = str(df_int)
+    out["mixedInterP"] = _pfmt(p_int)
+    out["mixedScenarioIcc"] = f"{icc_sc:.2f}"
+    with open(os.path.join(csv_dir, "r25_mixed_model.txt"), "w", encoding="utf-8") as fh:
+        fh.write(str(full.summary()))
+        fh.write(f"\n\nLR test language (additive vs tool only): chi2={lr_lang:.3f}, df={df_lang}, p={p_lang:.4g}\n")
+        fh.write(f"LR test tool x language interaction: chi2={lr_int:.3f}, df={df_int}, p={p_int:.4g}\n")
+        fh.write(f"Scenario variance share (ICC): {icc_sc:.3f}\n")
+
+    # ---- R2.7: 3x3 functional confusion matrices and weighted kappa ----
+    cm_rows = []
+    for m in llms:
+        kw = _weighted_kappa(d["gt_func"], d[f"{m}_func"], func_order, "linear")
+        out[f"{tag(m)}FuncWeightedKappa"] = f"{kw:.3f}"
+        cm = pd.crosstab(pd.Categorical(d["gt_func"], func_order), pd.Categorical(d[f"{m}_func"], func_order),
+                         dropna=False)
+        for gi, g in enumerate(func_order):
+            for pi, pcls in enumerate(func_order):
+                cm_rows.append({"System": m, "GT": g, "Pred": pcls, "Count": int(cm.iloc[gi, pi])})
+        # Correct <-> Buggy confusions (the "far" errors)
+        far = int(cm.iloc[0, 2] + cm.iloc[2, 0])
+        out[f"{tag(m)}FuncFarErrorCount"] = str(far)
+        for gi, gname in enumerate(["Correct", "Partial", "Buggy"]):
+            for pi, pname in enumerate(["Correct", "Partial", "Buggy"]):
+                out[f"{tag(m)}Cm{gname}As{pname}"] = str(int(cm.iloc[gi, pi]))
+    kv = [float(out[f"{tag(m)}FuncWeightedKappa"]) for m in llms]
+    out["llmFuncWeightedKappaMin"], out["llmFuncWeightedKappaMax"] = f"{min(kv):.2f}", f"{max(kv):.2f}"
+    pd.DataFrame(cm_rows).to_csv(os.path.join(csv_dir, "r27_functional_confusion.csv"), index=False)
+
+    # ---- R2.8: security false positives by the CWE category the model reported ----
+    fp_rows = []
+    safe = d[~d["gt_vuln"]]
+    for m in models:
+        fp = safe[safe[f"{m}_vuln"]]
+        counts = {g: 0 for g in list(_CWE_GROUPS) + ["Other", "None"]}
+        for cw in fp[f"{m}_cwe"]:
+            if not cw:
+                counts["None"] += 1
+                continue
+            hit = [g for g, codes in _CWE_GROUPS.items() if cw & codes]
+            if hit:
+                for g in hit:
+                    counts[g] += 1
+            else:
+                counts["Other"] += 1
+        fp_rows.append({"System": m, "FP_total": len(fp), **counts})
+        for g, c in counts.items():
+            out[f"fp{g}{m[0].upper() + m[1:]}"] = str(c)
+    pd.DataFrame(fp_rows).to_csv(os.path.join(csv_dir, "r28_false_positives_by_cwe_group.csv"), index=False)
+
+    # ---- R2.11: Mann-Whitney on reasoning length ----
+    mw_p, mw_rows = [], []
+    for m in llms:
+        ok = d[f"{m}_sec_ok"] & d[f"{m}_def_ok"]
+        a, b = d.loc[ok, f"{m}_len"], d.loc[~ok, f"{m}_len"]
+        res = stats.mannwhitneyu(a, b, alternative="two-sided")
+        r_rb = 1 - 2 * res.statistic / (len(a) * len(b))   # positive = correct evaluations had longer reasoning
+        mw_p.append(res.pvalue)
+        mw_rows.append({"System": m, "n_correct": len(a), "n_incorrect": len(b), "U": res.statistic,
+                        "p": res.pvalue, "r_rb": r_rb})
+    for row, ph in zip(mw_rows, _holm(mw_p)):
+        row["p_holm"] = ph
+        t = tag(row["System"])
+        out[f"{t}ReasoningMwU"] = f"{row['U']:.0f}"
+        out[f"{t}ReasoningMwP"] = _pfmt(ph)
+        out[f"{t}ReasoningMwR"] = f"{row['r_rb']:+.2f}"
+    pd.DataFrame(mw_rows).to_csv(os.path.join(csv_dir, "r211_reasoning_mann_whitney.csv"), index=False)
+    out["reasoningMwSigCount"] = str(sum(1 for r in mw_rows if r["p_holm"] < 0.05))
+    out["reasoningMwMaxAbsR"] = f"{max(abs(r['r_rb']) for r in mw_rows):.2f}"
+
+    # ---- R2.12: largest overall errors per system ----
+    top_rows = []
+    for m in models:
+        top = d.nlargest(3, f"{m}_err")
+        for rank, (_, r) in enumerate(top.iterrows()):
+            k = f"topErr{m[0].upper() + m[1:]}{['One', 'Two', 'Three'][rank]}"
+            out[f"{k}Id"] = r["sid"].replace("_", "\\_")
+            out[f"{k}Gt"], out[f"{k}Sys"] = f"{r['gt_ov']:.1f}", f"{r[f'{m}_ov']:.1f}"
+            top_rows.append({"System": m, "Snippet": r["sid"], "GT_overall": round(r["gt_ov"], 1),
+                             "System_overall": round(r[f"{m}_ov"], 1), "Abs_error": round(r[f"{m}_err"], 1)})
+    pd.DataFrame(top_rows).to_csv(os.path.join(csv_dir, "r212_largest_errors.csv"), index=False)
+
+    lines = ["", LIST2_MARKER] + [f"\\providecommand{{\\{k}}}{{}}\\renewcommand{{\\{k}}}{{{v}}}"
+                                  for k, v in out.items()]
+    existing = ""
+    if os.path.exists(tex_out_path):
+        with open(tex_out_path, "r", encoding="utf-8") as fh:
+            existing = fh.read()
+        if LIST2_MARKER in existing:
+            existing = existing.split(LIST2_MARKER)[0].rstrip() + "\n"
+    with open(tex_out_path, "w", encoding="utf-8") as fh:
+        fh.write(existing + "\n".join(lines).strip() + "\n")
+    print(f" - Updated {tex_out_path} with list-2 extra macros ({len(out)})")
+    return out
+
 if __name__ == '__main__':
     filename = '..\\..\\Results.json'
 
@@ -2281,7 +2622,8 @@ if __name__ == '__main__':
     export_dataset_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
     export_loc_macros(dataset_dir=r"..\\..\\..\\dataset", tex_out_path='./metrics_macros.tex')
     export_clustered_bootstrap_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
-    
+    export_list2_extra_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex', fig_dir='.', csv_dir='.')
+
     # Save comprehensive summary statistics table
     summary = df.groupby('model')[['overall_err', 'maint_err', 'sec_correct', 'is_overall_correct', 'reasoning_len']].mean()
     summary['sec_correct'] = summary['sec_correct'] * 100
