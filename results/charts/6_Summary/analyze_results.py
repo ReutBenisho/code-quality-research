@@ -2096,7 +2096,148 @@ def export_loc_macros(dataset_dir="../dataset", tex_out_path="./metrics_macros.t
     print(f" - {tex_out_path} ({len(out)} LOC macros)")
     return out
 
+CLUSTER_MARKER = "% === Clustered Bootstrap Macros (export_clustered_bootstrap_macros) ==="
 
+
+def export_clustered_bootstrap_macros(raw_json_path="Results.json", tex_out_path="./metrics_macros.tex",
+                                      n_boot=5000, seed=2026):
+    """
+    R2.5 / R2.6: clustered bootstrap over scenarios. Each bootstrap sample draws 100 scenarios with
+    replacement and keeps all three language versions of each drawn scenario, so the dependence
+    between the versions of a scenario is preserved. Writes 95% percentile intervals for:
+      - overall MAE of each system, the naive mean baseline and the human LOO ceiling (baseline table)
+      - the difference in overall absolute error between each system and ChatGPT
+      - the Spearman correlation of maintainability scores with the ground truth
+      - Python minus C++ and Python minus Java overall MAE (paired by scenario)
+      - High minus Low Cognitive Complexity stratum MAE
+    and the language comparison on the scenarios whose labels agree across languages (R2.6).
+    Appends its own block to tex_out_path and replaces it on re-run.
+    """
+    with open(raw_json_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    models = ["ChatGPT", "Claude", "Gemini", "GithubCopilot", "Sonarqube"]
+    llms = models[:4]
+    display = {"ChatGPT": "ChatGPT", "Claude": "Claude", "Gemini": "Gemini",
+               "GithubCopilot": "GitHub Copilot", "Sonarqube": "SonarQube Cloud"}
+    dims = ["readability_score", "understandability_score", "maintainability_score"]
+    experts = ["Human1", "Human2", "Human3"]
+    lang_norm = {"java": "java", "cpp": "cpp", "py": "py", "python": "py"}
+    tag = lambda m: m[0].lower() + m[1:]
+
+    rows = []
+    for sid, item in raw.items():
+        meta = item["metadata"]
+        r = {"sid": sid, "sc": int(sid.split("_")[0]),
+             "lang": lang_norm[sid.split("_")[1].lower()],
+             "cc": pd.to_numeric(meta.get("cognitive_complexity"), errors="coerce"),
+             "gt_sec": str(meta.get("security_classification", "")).strip().lower(),
+             "gt_func": str(meta.get("functional_classification", "")).strip().lower(),
+             "gt_ov": float(np.mean([pd.to_numeric(meta.get(d), errors="coerce") for d in dims])),
+             "gt_maint": pd.to_numeric(meta.get("maintainability_score"), errors="coerce")}
+        h_ov = pd.DataFrame({h: [float(np.mean([pd.to_numeric(item[h].get(d), errors="coerce") for d in dims]))]
+                             for h in experts})
+        r["human_loo"] = float(np.mean([abs(h_ov[h].iloc[0] - h_ov[[o for o in experts if o != h]].iloc[0].mean())
+                                        for h in experts]))
+        for m in models:
+            md = item.get(m, {})
+            ov = float(np.mean([pd.to_numeric(md.get(d), errors="coerce") for d in dims]))
+            r[f"{m}_err"] = abs(ov - r["gt_ov"])
+            r[f"{m}_maint"] = pd.to_numeric(md.get("maintainability_score"), errors="coerce")
+        rows.append(r)
+    d = pd.DataFrame(rows)
+    d["naive_err"] = (d["gt_ov"] - d["gt_ov"].mean()).abs()
+    d["bucket"] = pd.cut(d["cc"], bins=[-1, 3, 8, 100], labels=["Low", "Medium", "High"])
+
+    scen = np.array(sorted(d["sc"].unique()))
+    idx_of = {s: d.index[d["sc"] == s].to_numpy() for s in scen}
+    rng = np.random.default_rng(seed)
+    draws = [rng.choice(scen, size=len(scen), replace=True) for _ in range(n_boot)]
+    samples = [np.concatenate([idx_of[s] for s in dr]) for dr in draws]
+
+    def ci(stat):
+        vals = np.array([stat(d.loc[ix]) for ix in samples], dtype=float)
+        lo, hi = np.nanpercentile(vals, [2.5, 97.5])
+        return float(lo), float(hi)
+
+    out = {"clusterBootN": str(n_boot)}
+
+    # 1. Baseline table: clustered CIs of overall MAE
+    for col, name in [("naive_err", "naiveMeanBaseline"), ("human_loo", "humanRefBaseline")]:
+        lo, hi = ci(lambda x, c=col: x[c].mean())
+        out[f"{name}ClusterCiLow"], out[f"{name}ClusterCiHigh"] = f"{lo:.2f}", f"{hi:.2f}"
+    for m in models:
+        lo, hi = ci(lambda x, m=m: x[f"{m}_err"].mean())
+        out[f"{tag(m)}CalClusterCiLow"], out[f"{tag(m)}CalClusterCiHigh"] = f"{lo:.2f}", f"{hi:.2f}"
+
+    # 2. Difference in absolute error vs. ChatGPT (positive = ChatGPT had the smaller error)
+    for o in ["Claude", "GithubCopilot", "Sonarqube", "Gemini"]:
+        lo, hi = ci(lambda x, o=o: (x[f"{o}_err"] - x["ChatGPT_err"]).mean())
+        t = o[0].upper() + o[1:]
+        out[f"cgVs{t}ClusterDiffLow"], out[f"cgVs{t}ClusterDiffHigh"] = f"{lo:.2f}", f"{hi:.2f}"
+
+    # 3. Maintainability Spearman vs. GT
+    for m in models:
+        lo, hi = ci(lambda x, m=m: x[f"{m}_maint"].corr(x["gt_maint"], method="spearman"))
+        out[f"{tag(m)}MaintSpearmanClusterLow"], out[f"{tag(m)}MaintSpearmanClusterHigh"] = f"{lo:.2f}", f"{hi:.2f}"
+
+    # 4. Language: Python minus C++ / Java (paired by scenario)
+    lang_sig = []
+    for m in models:
+        p = d.pivot(index="sc", columns="lang", values=f"{m}_err")
+        pos = {s: i for i, s in enumerate(p.index)}
+        res = {}
+        for other, L in [("cpp", "Cpp"), ("java", "Java")]:
+            diff = (p["py"] - p[other]).to_numpy()
+            vals = np.array([diff[[pos[s] for s in dr]].mean() for dr in draws])
+            lo, hi = np.percentile(vals, [2.5, 97.5])
+            res[L] = (lo, hi)
+            out[f"{tag(m)}PyMinus{L}ClusterLow"] = f"{lo:+.2f}"
+            out[f"{tag(m)}PyMinus{L}ClusterHigh"] = f"{hi:+.2f}"
+        if m in llms and res["Cpp"][0] > 0 and res["Java"][0] > 0:
+            lang_sig.append(display[m])
+    out["langClusterSigModels"] = " and ".join(lang_sig) if lang_sig else "none of the LLMs"
+
+    # 5. R2.6: scenarios with the same labels in all three languages
+    g = d.groupby("sc")
+    consistent = [s for s, x in g if x["gt_sec"].nunique() == 1 and x["gt_func"].nunique() == 1]
+    dc = d[d["sc"].isin(consistent)]
+    not_py_highest = []
+    for m in models:
+        mae = dc.groupby("lang")[f"{m}_err"].mean()
+        for lk, L in [("cpp", "Cpp"), ("java", "Java"), ("py", "Python")]:
+            out[f"{tag(m)}Consistent{L}OverallMae"] = f"{mae[lk]:.2f}"
+        if m in llms and mae.idxmax() != "py":
+            not_py_highest.append(display[m])
+    out["consistentScenarioCountCheck"] = str(len(consistent))
+    out["consistentNotPythonHighestModels"] = " and ".join(not_py_highest) if not_py_highest else "none of the LLMs"
+
+    # 6. Complexity: High minus Low stratum MAE
+    out["CompHighScenarioCount"] = str(d.loc[d["bucket"] == "High", "sc"].nunique())
+    comp_sig = []
+    for m in models:
+        def hl(x, m=m):
+            e = x.groupby("bucket", observed=False)[f"{m}_err"].mean()
+            return e["High"] - e["Low"]
+        lo, hi = ci(hl)
+        out[f"{tag(m)}CompHighMinusLowClusterLow"] = f"{lo:+.2f}"
+        out[f"{tag(m)}CompHighMinusLowClusterHigh"] = f"{hi:+.2f}"
+        if m in llms and lo > 0:
+            comp_sig.append(display[m])
+    out["compClusterSigModels"] = " and ".join(comp_sig) if comp_sig else "none of the LLMs"
+
+    lines = ["", CLUSTER_MARKER] + [f"\\providecommand{{\\{k}}}{{}}\\renewcommand{{\\{k}}}{{{v}}}"
+                                    for k, v in out.items()]
+    existing = ""
+    if os.path.exists(tex_out_path):
+        with open(tex_out_path, "r", encoding="utf-8") as fh:
+            existing = fh.read()
+        if CLUSTER_MARKER in existing:
+            existing = existing.split(CLUSTER_MARKER)[0].rstrip() + "\n"
+    with open(tex_out_path, "w", encoding="utf-8") as fh:
+        fh.write(existing + "\n".join(lines).strip() + "\n")
+    print(f" - Updated {tex_out_path} with clustered bootstrap macros ({len(out)})")
+    return out
 
 if __name__ == '__main__':
     filename = '..\\..\\Results.json'
@@ -2139,7 +2280,8 @@ if __name__ == '__main__':
     export_error_analysis_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
     export_dataset_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
     export_loc_macros(dataset_dir=r"..\\..\\..\\dataset", tex_out_path='./metrics_macros.tex')
-
+    export_clustered_bootstrap_macros(raw_json_path=filename, tex_out_path='./metrics_macros.tex')
+    
     # Save comprehensive summary statistics table
     summary = df.groupby('model')[['overall_err', 'maint_err', 'sec_correct', 'is_overall_correct', 'reasoning_len']].mean()
     summary['sec_correct'] = summary['sec_correct'] * 100
