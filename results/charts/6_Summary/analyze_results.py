@@ -2549,7 +2549,7 @@ def export_list2_extra_macros(raw_json_path="Results.json", tex_out_path="./metr
         row["p_holm"] = ph
         t = tag(row["System"])
         out[f"{t}ReasoningMwU"] = f"{row['U']:.0f}"
-        out[f"{t}ReasoningMwP"] = _pfmt(ph)
+        out[f"{t}ReasoningMwP"] = "< 0.001" if ph < 0.001 else f"{ph:.3f}"   # table cell: no "="
         out[f"{t}ReasoningMwR"] = f"{row['r_rb']:+.2f}"
     pd.DataFrame(mw_rows).to_csv(os.path.join(csv_dir, "r211_reasoning_mann_whitney.csv"), index=False)
     out["reasoningMwSigCount"] = str(sum(1 for r in mw_rows if r["p_holm"] < 0.05))
